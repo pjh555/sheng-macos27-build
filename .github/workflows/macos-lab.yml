@@ -228,6 +228,10 @@ jobs:
             python3 ../device/scripts/prepare-macos-install.py --reuse-policies
           fi
 
+      - name: Prepare fingerprint firmware
+        if: hashFiles('device/.cache/firmware/qcom/sm8550/sheng/fpcsheng.mbn') == '' || hashFiles('device/.cache/firmware/qcom/sm8550/sheng/keymint.mbn') == ''
+        run: python3 device/scripts/prepare-fingerprint-firmware-ota.py --device device
+
       - name: Build images
         id: build-images
         working-directory: device
