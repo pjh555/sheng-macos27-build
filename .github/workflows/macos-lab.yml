@@ -113,6 +113,11 @@ jobs:
           ref: 5ab39e04dc2a06476681588376efde1631f2bb33
           path: uefi-sheng
           submodules: false
+      - name: Patch XnuPrelink 4K text fallback
+        run: |
+          patch_file="$GITHUB_WORKSPACE/device/patches/ci/xnuprelink-text-4k-fallback.patch"
+          git -C UniXNU/kits/XnuPrelink apply --check "$patch_file"
+          git -C UniXNU/kits/XnuPrelink apply "$patch_file"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
