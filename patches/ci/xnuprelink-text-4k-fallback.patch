@@ -1,5 +1,5 @@
 diff --git a/fileset_layout.py b/fileset_layout.py
-index 0187dd6..125f78c 100644
+index 0187dd6..480d441 100644
 --- a/fileset_layout.py
 +++ b/fileset_layout.py
 @@ -212,18 +212,18 @@ class Layout:
@@ -73,11 +73,57 @@ index 0187dd6..125f78c 100644
                  if not in_prelink:
                      if (end - begin) % page_size:
                          raise ValueError('Native __TEXT mapped span is not page-aligned')
+@@ -438,9 +440,11 @@ def relocate_native(data, layout):
+             low = new_target & 4095
+             if low % (1 << scale) or ((((original >> 10) & 4095) << scale) & 4095) != target & 4095:
+                 raise ValueError(f'Page offset disagrees with linker at {source:#x}')
+-            # Page-aligned segment moves preserve the low bits, including vector
+-            # loads whose scaled immediate can exceed a page.
+-            if (new_target - target) % PAGE:
++            # ADD and load/store page offsets encode the target modulo 4 KiB,
++            # including vector loads whose scaled immediate can exceed a page.
++            # A 4 KiB-aligned segment move (the read-only __PRELINK_TEXT 4K
++            # fallback) preserves them even when it is not 16 KiB-aligned.
++            if (new_target - target) % 0x1000:
+                 raise ValueError('Split-segment move must preserve page offsets')
+             value = original
+         elif kind == 7:
 diff --git a/test_fileset_layout.py b/test_fileset_layout.py
-index 481303c..64be471 100644
+index 481303c..dc14664 100644
 --- a/test_fileset_layout.py
 +++ b/test_fileset_layout.py
-@@ -165,6 +165,43 @@ class TextPlacementTests(unittest.TestCase):
+@@ -109,6 +109,30 @@ class SplitSegmentTests(unittest.TestCase):
+         with self.assertRaisesRegex(ValueError, 'disagrees'):
+             relocate_native(output, layout)
+ 
++    def test_page_offset_move_accepts_4k_text_fallback_and_rejects_unaligned(self):
++        source, target = 0x7005000, 0x7006010
++        blob = records([(1, 2, [(0, [(6, [0])])])])
++        for delta, ok in ((0x197000, True), (0x197001, False)):
++            with self.subTest(delta=hex(delta)):
++                native = image_fixture(blob)
++                native.sections = [dict(va=source), dict(va=target)]
++                native.fixups = lambda: {}
++                add = 0x91004000  # add x0, x0, #0x10; target page offset 0x10
++                native.read = lambda a, n: struct.pack('<I', add)
++                layout = SimpleNamespace(
++                    native=native, cache=SimpleNamespace(base=0),
++                    section_address=lambda i, o, new=False:
++                    ([source, target] if not new else [0x1000, target + delta])[i - 1] + o)
++                output = bytearray(0x2000)
++                if ok:
++                    pointers, counts = relocate_native(output, layout)
++                    self.assertEqual(counts['kind_6'], 1)
++                    self.assertEqual(struct.unpack_from('<I', output, 0x1000)[0], add)
++                    self.assertEqual(pointers, {})
++                else:
++                    with self.assertRaisesRegex(ValueError, 'preserve page offsets'):
++                        relocate_native(output, layout)
++
+ 
+ 
+ class TextPlacementTests(unittest.TestCase):
+@@ -165,6 +189,43 @@ class TextPlacementTests(unittest.TestCase):
          self.assertEqual(fits.span('__TEXT'), 0x1d8000)
          self.assertLess((fits.end('__TEXT') - 1) // 0x4000, (0x104000 + 0x1db750) // 0x4000)
  
