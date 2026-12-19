@@ -1,0 +1,34 @@
+{
+  "repository": "https://gitlab.com/kernel-firmware/linux-firmware",
+  "revision": "a4ce85e98a33fa1021c31d1887fc2dffed27e8dd",
+  "directory": "ath12k/WCN7850/hw2.0",
+  "files": {
+    "amss.bin": {
+      "sha256": "43aadfd3df887f27de74020273aee484bac6a31dd53068f91baf2a9b094d6a68",
+      "bytes": 6090816
+    },
+    "m3.bin": {
+      "sha256": "0e72f44df7defc269fe92dcea25d4d409046c04b77d41c510c52879b3dfc1055",
+      "bytes": 299660
+    },
+    "board-2.bin": {
+      "sha256": "80886540eb297dbf729895bac3007c0e1d0623d5de0070b78baa63c9aa35fef3",
+      "bytes": 2431960
+    },
+    "board.bin": {
+      "sha256": "d4f92e9f11bc530d7287f346b96ad3f7e56e6ad6c12f2a0977b267a0ee274a6a",
+      "bytes": 88760
+    }
+  },
+  "provenance": "Firmware is pinned to linux-firmware revision above. board-2.bin and board.bin are deterministically derived from its original board-2.bin by scripts/sheng_wifi_bdf.py; source and output hashes are verified. No Xiaomi vendor blobs are included.",
+  "bdf_derivation": {
+    "script": "scripts/sheng_wifi_bdf.py",
+    "source_sha256": "6a98237c743d864773a547e81e23f0c6dc721dcd7331926bee7381e2152e00fd",
+    "mobile_board_index": 7,
+    "replacement_indices": [
+      6,
+      20
+    ],
+    "fallback_board_index": 20
+  }
+}
