@@ -1,0 +1,169 @@
+diff --git a/fileset_layout.py b/fileset_layout.py
+index 0187dd6..480d441 100644
+--- a/fileset_layout.py
++++ b/fileset_layout.py
+@@ -212,18 +212,18 @@ class Layout:
+         page_size padding (as in coalesced collections where retained kext
+         __TEXT headers pack at sub-page offsets inside the same read-only root
+         mapping), fall back to fitting the used sections on whole 4 KiB pages
+-        below the next retained segment.
++        below the next retained segment, starting the hole on a 4 KiB boundary.
+         """
+         page_size = getattr(self, 'page_size', PAGE)
+         used = self.used('__TEXT')
+         needed = align(used, page_size)
+         try:
+-            address = self.hole('__PRELINK_TEXT', needed)
++            address = self.hole('__PRELINK_TEXT', needed, page_size)
+             granularity = page_size
+         except ValueError:
+             if page_size == 0x1000:
+                 raise
+-            address = self.hole('__PRELINK_TEXT', used)
++            address = self.hole('__PRELINK_TEXT', used, 0x1000)
+             granularity = 0x1000
+         self.reserve('__TEXT', address)
+         room = self.room('__PRELINK_TEXT', address)
+@@ -263,20 +263,20 @@ class Layout:
+     def end(self, name):
+         return self.placements[name] + self.span(name)
+ 
+-    def hole(self, root_name, size):
++    def hole(self, root_name, size, alignment=PAGE):
+         root = self.roots[root_name]
+         cursor, limit = root['va'], root['va'] + root['size']
+         largest = 0
+         for begin, end in sorted(self.occupied):
+             if end <= cursor or begin >= limit:
+                 continue
+-            if align(cursor) + size <= begin:
+-                return align(cursor)
+-            largest = max(largest, begin - align(cursor))
++            if align(cursor, alignment) + size <= begin:
++                return align(cursor, alignment)
++            largest = max(largest, begin - align(cursor, alignment))
+             cursor = max(cursor, end)
+-        if align(cursor) + size <= limit:
+-            return align(cursor)
+-        largest = max(largest, limit - align(cursor))
++        if align(cursor, alignment) + size <= limit:
++            return align(cursor, alignment)
++        largest = max(largest, limit - align(cursor, alignment))
+         raise ValueError(f'No room for {size:#x} bytes in {root_name}: the largest free run is {largest:#x} bytes')
+ 
+     def translate(self, address):
+@@ -313,14 +313,16 @@ class Layout:
+             if not segment['size']:
+                 continue
+             begin, end = self.placements[segment['name']], self.end(segment['name'])
+-            if begin % PAGE:
++            prelink_root = self.roots.get('__PRELINK_TEXT')
++            in_prelink = (segment['name'] == '__TEXT' and prelink_root is not None and
++                          prelink_root['va'] <= begin and end <= prelink_root['va'] + prelink_root['size'])
++            # __PRELINK_TEXT is read-only kernel text: the 4K fallback starts native
++            # __TEXT on a 4 KiB page when the 16 KiB-aligned hole is too tight.
++            if begin % (0x1000 if in_prelink else PAGE):
+                 raise ValueError('Unaligned native segment')
+             if segment['name'] == '__TEXT':
+                 if (end - begin) % 0x1000:
+                     raise ValueError('Native __TEXT mapped span is not page-aligned')
+-                prelink_root = self.roots.get('__PRELINK_TEXT')
+-                in_prelink = (prelink_root is not None and
+-                              prelink_root['va'] <= begin and end <= prelink_root['va'] + prelink_root['size'])
+                 if not in_prelink:
+                     if (end - begin) % page_size:
+                         raise ValueError('Native __TEXT mapped span is not page-aligned')
+@@ -438,9 +440,11 @@ def relocate_native(data, layout):
+             low = new_target & 4095
+             if low % (1 << scale) or ((((original >> 10) & 4095) << scale) & 4095) != target & 4095:
+                 raise ValueError(f'Page offset disagrees with linker at {source:#x}')
+-            # Page-aligned segment moves preserve the low bits, including vector
+-            # loads whose scaled immediate can exceed a page.
+-            if (new_target - target) % PAGE:
++            # ADD and load/store page offsets encode the target modulo 4 KiB,
++            # including vector loads whose scaled immediate can exceed a page.
++            # A 4 KiB-aligned segment move (the read-only __PRELINK_TEXT 4K
++            # fallback) preserves them even when it is not 16 KiB-aligned.
++            if (new_target - target) % 0x1000:
+                 raise ValueError('Split-segment move must preserve page offsets')
+             value = original
+         elif kind == 7:
+diff --git a/test_fileset_layout.py b/test_fileset_layout.py
+index 481303c..dc14664 100644
+--- a/test_fileset_layout.py
++++ b/test_fileset_layout.py
+@@ -109,6 +109,30 @@ class SplitSegmentTests(unittest.TestCase):
+         with self.assertRaisesRegex(ValueError, 'disagrees'):
+             relocate_native(output, layout)
+ 
++    def test_page_offset_move_accepts_4k_text_fallback_and_rejects_unaligned(self):
++        source, target = 0x7005000, 0x7006010
++        blob = records([(1, 2, [(0, [(6, [0])])])])
++        for delta, ok in ((0x197000, True), (0x197001, False)):
++            with self.subTest(delta=hex(delta)):
++                native = image_fixture(blob)
++                native.sections = [dict(va=source), dict(va=target)]
++                native.fixups = lambda: {}
++                add = 0x91004000  # add x0, x0, #0x10; target page offset 0x10
++                native.read = lambda a, n: struct.pack('<I', add)
++                layout = SimpleNamespace(
++                    native=native, cache=SimpleNamespace(base=0),
++                    section_address=lambda i, o, new=False:
++                    ([source, target] if not new else [0x1000, target + delta])[i - 1] + o)
++                output = bytearray(0x2000)
++                if ok:
++                    pointers, counts = relocate_native(output, layout)
++                    self.assertEqual(counts['kind_6'], 1)
++                    self.assertEqual(struct.unpack_from('<I', output, 0x1000)[0], add)
++                    self.assertEqual(pointers, {})
++                else:
++                    with self.assertRaisesRegex(ValueError, 'preserve page offsets'):
++                        relocate_native(output, layout)
++
+ 
+ 
+ class TextPlacementTests(unittest.TestCase):
+@@ -165,6 +189,43 @@ class TextPlacementTests(unittest.TestCase):
+         self.assertEqual(fits.span('__TEXT'), 0x1d8000)
+         self.assertLess((fits.end('__TEXT') - 1) // 0x4000, (0x104000 + 0x1db750) // 0x4000)
+ 
++    def test_4k_fallback_starts_the_hole_on_a_4k_boundary(self):
++        # A retained kext ends at +0x1000, so 16 KiB alignment skips 0x1000 bytes and leaves
++        # 0x1d9750 below the next kext: too small for the 0x1db808-byte sections. The 4 KiB
++        # fallback must start at the hole itself (0x101000), not at 16 KiB-aligned 0x104000.
++        layout = self.layout(section_end=0x1db808, next_kext=0x1dc750, page_size=0x4000)
++        layout.roots['__PRELINK_TEXT']['size'] = 0x300000
++        layout.occupied = [(0x100000, 0x101000), (0x101000 + 0x1dc750, 0x300000)]
++        used, room = self.place(layout)
++        self.assertEqual((used, room), (0x1db808, 0x1dc750))
++        self.assertEqual(layout.placements['__TEXT'], 0x101000)
++        self.assertEqual(layout.span('__TEXT'), 0x1dc000)
++        self.assertLessEqual(layout.end('__TEXT'), 0x101000 + 0x1dc750)
++
++    def validation_layout(self, begin, roots, occupied):
++        layout = object.__new__(Layout)
++        layout.page_size = 0x4000
++        layout.native = SimpleNamespace(
++            segments=[{'name': '__TEXT', 'va': 0x7004000, 'size': 0x1dc000},
++                      {'name': '__LASTDATA_CONST', 'va': 0, 'size': 0}],
++            sections=[])
++        layout.placements = {'__TEXT': begin, '__LASTDATA_CONST': 0x8000000}
++        layout.mapped = {'__TEXT': 0x1dc000}
++        layout.roots = roots
++        layout.occupied = occupied
++        return layout
++
++    def test_validate_accepts_a_4k_text_start_only_inside_prelink_text(self):
++        prelink = {'__PRELINK_TEXT': {'va': 0x700c000, 'size': 0xdb8000},
++                   '__DATA_CONST': {'va': 0x8000000, 'size': 0x1000}}
++        occupied = [(0x7377750, 0x7377f8b), (0x8000000, 0x8001000)]
++        self.validation_layout(0x719b000, prelink, occupied).validate()
++        with self.assertRaisesRegex(ValueError, 'Unaligned native segment'):
++            self.validation_layout(0x719b800, prelink, occupied).validate()
++        outside = dict(prelink, __TEXT={'va': 0x9000000, 'size': 0x200000})
++        with self.assertRaisesRegex(ValueError, 'Unaligned native segment'):
++            self.validation_layout(0x9001000, outside, occupied).validate()
++
+     def test_detect_page_size_infers_4k_and_16k_from_headers(self):
+         seg16 = SimpleNamespace(segments=[{'name': '__TEXT', 'va': 0x7004000, 'size': 0x10000}])
+         seg4 = SimpleNamespace(segments=[{'name': '__TEXT', 'va': 0x7004000, 'size': 0x5000}])
